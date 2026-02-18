@@ -1,0 +1,950 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  UserCog, GraduationCap, LogOut, BarChart2, FilePlus, BadgeCheck, 
+  Printer, Users, Clock, Image as ImageIcon, Sparkles, ImagePlus, 
+  Send, Save, School, Trophy, Shield, Star, AlertCircle, Search 
+} from 'lucide-react';
+
+// --- KONFIGURASI SERVER ---
+// PENTING: Gantikan URL di bawah dengan Web App URL Google Apps Script anda
+const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyfnRtBMEWP4WHmw_dTN_HrEr8rHTqGqRv9Hl46l2MCJnf2wrwSg8mZlaIJYkCB0tN0/exec";
+
+// --- Mock Data & Constants ---
+const MOCK_STUDENTS = [
+    { nama: "AHMAD BAIHAQI BIN ZAINAL", ic: "120101010101", kelas: "6 Cendana" },
+    { nama: "NUR ALYA BATRISYIA", ic: "120202020202", kelas: "5 Angsana" },
+    { nama: "MUHAMMAD HAFIZUDDIN", ic: "120303030303", kelas: "6 Cendana" },
+    { nama: "SITI AMINAH BINTI AHMAD", ic: "120404040404", kelas: "5 Angsana" },
+    { nama: "ALI BIN ABU", ic: "120505050505", kelas: "4 Bestari" }
+];
+
+const MOCK_TEACHERS = [
+    { nama: "CIKGU AZMAN" },
+    { nama: "USTAZAH FATIMAH" },
+    { nama: "CIKGU SITI NORHALIZA" }
+];
+
+const CSV_STUDENT_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vSojHOrPsJcKCE-xZ2dBDdXMxg49CEYimXUt4sfdBuGHp0xHJdysTW0Nzjo9KmVBRBKkn17poFXLd7w/pub?gid=0&single=true&output=csv";
+const CSV_TEACHER_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQGvfn5FABguszFXHg7tqlIwWwngxuP5Ey4bIGUXl_LwISBkOKbf_wLkAqBiQUkkNUrlFRjHsN1fwHN/pub?gid=0&single=true&output=csv";
+
+// --- Helper Functions ---
+const formatDate = (dateString) => {
+    if (!dateString) return "-";
+    const options = { year: 'numeric', month: 'long', day: 'numeric' };
+    return new Date(dateString).toLocaleDateString('ms-MY', options);
+};
+
+// Simple CSV Parser to avoid external dependencies
+const parseCSV = (text) => {
+    const lines = text.split('\n').filter(l => l.trim());
+    if (lines.length === 0) return [];
+    
+    // Basic CSV split handling quotes
+    const splitLine = (line) => {
+        const matches = [];
+        let match;
+        const regex = /(?:,|\n|^)("(?:(?:"")*|[^"]*)*"|[^",\n]*|(?:\n|$))/g;
+        while ((match = regex.exec(line)) !== null) {
+             if (match[1] !== undefined) {
+                 let val = match[1].trim();
+                 if (val.startsWith('"') && val.endsWith('"')) {
+                     val = val.slice(1, -1).replace(/""/g, '"');
+                 }
+                 matches.push(val);
+             }
+        }
+        return matches;
+    };
+
+    // Use header row if available, else standard split
+    const headers = lines[0].split(',').map(h => h.trim());
+    
+    return lines.slice(1).map(line => {
+        // Fallback to simple split for robustness with Google Sheets CSVs
+        const values = line.split(',').map(v => v.trim()); 
+        const obj = {};
+        headers.forEach((h, i) => {
+            const val = values[i] || '';
+            obj[h] = val;
+        });
+        return obj;
+    });
+};
+
+// --- Sub-Components ---
+
+const Login = ({ onLogin }) => {
+    const [view, setView] = useState('menu'); // menu, murid (removed 'guru' intermediate view)
+    const [icInput, setIcInput] = useState('');
+
+    const handleStudentLogin = () => {
+        if (icInput.length > 5) {
+            onLogin('murid', icInput);
+        } else {
+            console.warn("Sila masukkan No. Kad Pengenalan yang sah.");
+        }
+    };
+
+    return (
+        <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-100 to-indigo-200 p-4 font-sans">
+            <div className="bg-white p-8 rounded-2xl shadow-xl w-full max-w-md">
+                <div className="text-center mb-8">
+                    <div className="mx-auto w-16 h-16 bg-indigo-100 rounded-full flex items-center justify-center mb-4">
+                        <School className="w-8 h-8 text-indigo-600" />
+                    </div>
+                    <h1 className="text-3xl font-bold text-indigo-900 mb-2">SK Taman Cendana</h1>
+                    <p className="text-gray-500">Sistem Rekod Pencapaian Murid</p>
+                </div>
+
+                {view === 'menu' && (
+                    <div className="space-y-4">
+                        <button onClick={() => onLogin('guru')} className="w-full py-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold shadow-lg transition transform hover:scale-105 flex items-center justify-center gap-3">
+                            <UserCog className="w-5 h-5" /> Log Masuk Guru
+                        </button>
+                        <button onClick={() => setView('murid')} className="w-full py-4 bg-white border-2 border-indigo-200 hover:bg-indigo-50 text-indigo-700 rounded-xl font-semibold shadow transition transform hover:scale-105 flex items-center justify-center gap-3">
+                            <GraduationCap className="w-5 h-5" /> Log Masuk Murid
+                        </button>
+                    </div>
+                )}
+
+                {view === 'murid' && (
+                    <div>
+                        <h3 className="text-xl font-semibold mb-4 text-gray-800">Semakan Murid</h3>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">No. Kad Pengenalan</label>
+                        <input 
+                            type="text" 
+                            value={icInput} 
+                            onChange={(e) => setIcInput(e.target.value)}
+                            placeholder="Contoh: 120101011234" 
+                            className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none mb-4"
+                        />
+                        <button onClick={handleStudentLogin} className="w-full py-3 bg-green-600 hover:bg-green-700 text-white rounded-lg font-bold transition">Semak Rekod</button>
+                        <button onClick={() => setView('menu')} className="w-full mt-3 py-2 text-gray-500 text-sm hover:underline">Kembali</button>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+};
+
+const TabAnalisis = ({ programs }) => {
+    const stats = {
+        sekolah: programs.filter(p => p.peringkat === 'Sekolah').length,
+        daerah: programs.filter(p => p.peringkat === 'Daerah').length,
+        negeri: programs.filter(p => p.peringkat === 'Negeri').length,
+        kebangsaan: programs.filter(p => p.peringkat === 'Kebangsaan').length,
+        antarabangsa: programs.filter(p => p.peringkat === 'Antarabangsa').length,
+    };
+
+    const latestPrograms = programs.slice(0, 5);
+
+    return (
+        <div className="space-y-8 animate-fade-in">
+            <div>
+                <h2 className="text-2xl font-bold text-gray-800 mb-6">Analisis Pencapaian</h2>
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+                    {Object.entries(stats).map(([key, val]) => (
+                        <div key={key} className="bg-gradient-to-br from-white to-blue-50 p-4 rounded-xl border border-blue-100 text-center shadow-sm">
+                            <div className="text-3xl font-bold text-indigo-600 mb-1">{val}</div>
+                            <div className="text-xs font-bold text-gray-500 uppercase tracking-wider">{key}</div>
+                        </div>
+                    ))}
+                </div>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-8">
+                <div>
+                    <h3 className="text-lg font-bold text-gray-800 mb-4 flex items-center gap-2">
+                        <Clock className="w-5 h-5 text-indigo-500" /> Rekod Terkini
+                    </h3>
+                    {latestPrograms.length === 0 ? (
+                        <p className="text-gray-400 italic text-sm">Belum ada rekod.</p>
+                    ) : (
+                        <ul className="space-y-3">
+                            {latestPrograms.map((p, idx) => (
+                                <li key={idx} className="bg-white border border-gray-100 p-3 rounded-lg shadow-sm flex justify-between items-center">
+                                    <div>
+                                        <div className="font-semibold text-gray-800">{p.namaProgram}</div>
+                                        <div className="text-xs text-gray-500">{p.namaMurid} • {p.peringkat}</div>
+                                    </div>
+                                    <span className="text-xs bg-green-100 text-green-700 px-2 py-1 rounded-full font-medium">{p.keputusan}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                </div>
+
+                <div>
+                    <h3 className="text-lg font-bold text-gray-800 mb-4 flex items-center gap-2">
+                        <ImageIcon className="w-5 h-5 text-indigo-500" /> Galeri (Terkini)
+                    </h3>
+                    <div className="grid grid-cols-3 gap-2">
+                        {latestPrograms.map((p, idx) => (
+                            p.images && p.images[0] ? (
+                                <div key={idx} className="aspect-square bg-gray-200 rounded-lg overflow-hidden relative group">
+                                    <img src={p.images[0]} className="w-full h-full object-cover" alt="Gallery" />
+                                    <div className="absolute inset-0 bg-black bg-opacity-0 group-hover:bg-opacity-50 transition flex items-center justify-center">
+                                        <span className="text-white text-xs opacity-0 group-hover:opacity-100 text-center px-1">{p.namaProgram}</span>
+                                    </div>
+                                </div>
+                            ) : null
+                        ))}
+                        {latestPrograms.length === 0 && <p className="text-gray-400 text-sm col-span-3">Tiada gambar.</p>}
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+const TabInputLaporan = ({ students, teachers, onSubmit }) => {
+    const [formData, setFormData] = useState({
+        namaMurid: '',
+        namaProgram: '',
+        objektif: '',
+        aktiviti: '',
+        tarikh: '',
+        peringkat: 'Sekolah',
+        keputusan: 'Penyertaan',
+        namaGuru: '',
+        images: []
+    });
+
+    const [isSubmitting, setIsSubmitting] = useState(false);
+
+    const handleImageUpload = (e) => {
+        const files = Array.from(e.target.files);
+        if (files.length + formData.images.length > 4) {
+            alert("Maksimum 4 gambar sahaja.");
+            return;
+        }
+        
+        // Convert to Base64 for Google Sheets storage (limitations apply)
+        // Note: For production, use Cloudinary/Firebase Storage and save URLs
+        const promises = files.map(file => {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.readAsDataURL(file);
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = error => reject(error);
+            });
+        });
+
+        Promise.all(promises).then(base64Images => {
+             setFormData({ ...formData, images: [...formData.images, ...base64Images] });
+        });
+    };
+
+    const generateAI = (field) => {
+        const templates = {
+            objektif: "1. Meningkatkan potensi diri murid dalam bidang yang diceburi.\n2. Memberi pendedahan kepada suasana pertandingan sebenar.\n3. Memupuk semangat kesukanan dan daya saing yang tinggi.",
+            aktiviti: "1. Pendaftaran peserta dan sesi taklimat.\n2. Sesi pemanasan badan dan latihan intensif.\n3. Pertandingan berlangsung mengikut kategori.\n4. Majlis penyampaian hadiah dan bersurai."
+        };
+        setFormData(prev => ({ ...prev, [field]: templates[field] }));
+    };
+
+    const handleSubmit = async (e) => {
+        e.preventDefault();
+        if(!formData.namaMurid || !formData.namaProgram) {
+            alert("Sila isi maklumat wajib.");
+            return;
+        }
+        
+        setIsSubmitting(true);
+        await onSubmit({ ...formData, id: Date.now() });
+        setIsSubmitting(false);
+        
+        // Reset form partially
+        setFormData(prev => ({ ...prev, namaProgram: '', images: [], objektif: '', aktiviti: '' }));
+    };
+
+    return (
+        <div className="max-w-3xl mx-auto">
+            <h2 className="text-2xl font-bold mb-6 text-gray-800">Laporan Program Baharu</h2>
+            <form onSubmit={handleSubmit} className="space-y-6">
+                
+                <div className="grid md:grid-cols-2 gap-6">
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Nama Murid</label>
+                        <div className="relative">
+                            <input 
+                                list="student-list-laporan"
+                                className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                                value={formData.namaMurid}
+                                onChange={e => setFormData({...formData, namaMurid: e.target.value})}
+                                placeholder="Cari nama murid..."
+                            />
+                            <datalist id="student-list-laporan">
+                                {students.map((s, i) => (
+                                    <option key={i} value={`${s.nama} (${s.kelas})`} />
+                                ))}
+                            </datalist>
+                        </div>
+                        <p className="text-xs text-gray-500 mt-1">*Taip untuk cari nama</p>
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Nama Program</label>
+                        <input type="text" className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none" value={formData.namaProgram} onChange={e => setFormData({...formData, namaProgram: e.target.value})} placeholder="Contoh: Merentas Desa MSSD" />
+                    </div>
+                </div>
+
+                <div>
+                    <div className="flex justify-between items-center mb-1">
+                        <label className="block text-sm font-medium text-gray-700 mb-0">Objektif Program</label>
+                        <button type="button" onClick={() => generateAI('objektif')} className="text-xs bg-purple-100 text-purple-700 px-2 py-1 rounded hover:bg-purple-200 flex items-center gap-1">
+                            <Sparkles className="w-3 h-3" /> Jana (AI)
+                        </button>
+                    </div>
+                    <textarea className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none h-24" value={formData.objektif} onChange={e => setFormData({...formData, objektif: e.target.value})} placeholder="Objektif program..."></textarea>
+                </div>
+
+                <div>
+                    <div className="flex justify-between items-center mb-1">
+                        <label className="block text-sm font-medium text-gray-700 mb-0">Aktiviti Program</label>
+                        <button type="button" onClick={() => generateAI('aktiviti')} className="text-xs bg-purple-100 text-purple-700 px-2 py-1 rounded hover:bg-purple-200 flex items-center gap-1">
+                            <Sparkles className="w-3 h-3" /> Jana (AI)
+                        </button>
+                    </div>
+                    <textarea className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none h-24" value={formData.aktiviti} onChange={e => setFormData({...formData, aktiviti: e.target.value})} placeholder="Butiran aktiviti..."></textarea>
+                </div>
+
+                <div className="grid md:grid-cols-3 gap-4">
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Tarikh</label>
+                        <input type="date" className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none" value={formData.tarikh} onChange={e => setFormData({...formData, tarikh: e.target.value})} />
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Peringkat</label>
+                        <select className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none" value={formData.peringkat} onChange={e => setFormData({...formData, peringkat: e.target.value})}>
+                            <option>Sekolah</option>
+                            <option>Daerah</option>
+                            <option>Negeri</option>
+                            <option>Kebangsaan</option>
+                            <option>Antarabangsa</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Keputusan</label>
+                        <select className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none" value={formData.keputusan} onChange={e => setFormData({...formData, keputusan: e.target.value})}>
+                            <option>Penyertaan</option>
+                            <option>Johan</option>
+                            <option>Naib Johan</option>
+                            <option>Ketiga</option>
+                            <option>Keempat</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Muat Naik Gambar (Max 4)</label>
+                    <div className="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center hover:bg-gray-50 transition relative">
+                        <input type="file" multiple accept="image/*" onChange={handleImageUpload} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
+                        <div className="text-gray-500">
+                            <div className="mx-auto w-8 h-8 mb-2"><ImagePlus className="w-full h-full" /></div>
+                            <p>Klik untuk pilih gambar</p>
+                        </div>
+                    </div>
+                    <div className="flex gap-2 mt-4 overflow-x-auto">
+                        {formData.images.map((src, i) => (
+                            <img key={i} src={src} className="w-20 h-20 object-cover rounded-md border" alt="Preview" />
+                        ))}
+                    </div>
+                </div>
+
+                <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Guru Pelapor</label>
+                    <div className="relative">
+                        <input 
+                            list="teacher-list-laporan"
+                            className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                            value={formData.namaGuru}
+                            onChange={e => setFormData({...formData, namaGuru: e.target.value})}
+                            placeholder="Cari nama guru..."
+                        />
+                        <datalist id="teacher-list-laporan">
+                            {teachers.map((t, i) => (
+                                <option key={i} value={t.nama} />
+                            ))}
+                        </datalist>
+                    </div>
+                </div>
+
+                <button 
+                    type="submit" 
+                    disabled={isSubmitting}
+                    className={`w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-lg shadow-lg flex justify-center items-center gap-2 transition ${isSubmitting ? 'opacity-75 cursor-not-allowed' : ''}`}
+                >
+                    {isSubmitting ? (
+                        <>Sedang Menghantar...</>
+                    ) : (
+                        <><Send className="w-5 h-5" /> Simpan & Hantar Laporan</>
+                    )}
+                </button>
+            </form>
+        </div>
+    );
+};
+
+const TabInputJawatan = ({ students, onSubmit }) => {
+    const [form, setForm] = useState({
+        namaMurid: '', kategori: 'Unit Beruniform', jawatan: 'AJK'
+    });
+    const [isSubmitting, setIsSubmitting] = useState(false);
+
+    const handleSubmit = async (e) => {
+        e.preventDefault();
+        if(!form.namaMurid) return alert("Pilih murid!");
+        
+        setIsSubmitting(true);
+        await onSubmit(form);
+        setIsSubmitting(false);
+        setForm({ ...form, namaMurid: '' });
+    };
+
+    return (
+        <div className="max-w-2xl mx-auto">
+             <h2 className="text-2xl font-bold mb-6 text-gray-800">Rekod Jawatan Murid</h2>
+             <form onSubmit={handleSubmit} className="space-y-6 bg-white p-6 rounded-xl border border-gray-100">
+                <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Nama Murid</label>
+                    <div className="relative">
+                        <input 
+                            list="student-list-jawatan"
+                            className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                            value={form.namaMurid}
+                            onChange={e => setForm({...form, namaMurid: e.target.value})}
+                            placeholder="Cari nama murid..."
+                        />
+                        <datalist id="student-list-jawatan">
+                            {students.map((s, i) => (
+                                <option key={i} value={`${s.nama} (${s.kelas})`} />
+                            ))}
+                        </datalist>
+                    </div>
+                    <p className="text-xs text-gray-500 mt-1">*Taip untuk cari nama</p>
+                </div>
+                <div className="grid md:grid-cols-2 gap-4">
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Kategori</label>
+                        <select className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none" value={form.kategori} onChange={e => setForm({...form, kategori: e.target.value})}>
+                            <option>Unit Beruniform</option>
+                            <option>Kelab & Persatuan</option>
+                            <option>Sukan & Permainan</option>
+                            <option>Rumah Sukan</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Jawatan</label>
+                        <select className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none" value={form.jawatan} onChange={e => setForm({...form, jawatan: e.target.value})}>
+                            <option>Pengerusi</option>
+                            <option>Naib Pengerusi</option>
+                            <option>Setiausaha</option>
+                            <option>Naib Setiausaha</option>
+                            <option>Bendahari</option>
+                            <option>Naib Bendahari</option>
+                            <option>AJK</option>
+                            <option>Ahli Aktif</option>
+                        </select>
+                    </div>
+                </div>
+                <button 
+                    type="submit" 
+                    disabled={isSubmitting}
+                    className={`w-full bg-green-600 hover:bg-green-700 text-white font-bold py-3 rounded-lg shadow flex justify-center items-center gap-2 transition ${isSubmitting ? 'opacity-75 cursor-not-allowed' : ''}`}
+                >
+                    {isSubmitting ? 'Sedang Menyimpan...' : <><Save className="w-5 h-5" /> Simpan Rekod Jawatan</>}
+                </button>
+             </form>
+        </div>
+    );
+};
+
+const TabOPR = ({ programs, selectedProgram, setSelected }) => {
+    const handlePrint = () => {
+        window.print();
+    };
+
+    if (!selectedProgram && programs.length === 0) return <div className="text-center p-10 text-gray-500">Tiada laporan untuk dipaparkan. Sila buat input laporan dahulu.</div>;
+
+    const display = selectedProgram || programs[0];
+
+    return (
+        <div className="flex flex-col md:flex-row gap-6">
+            <div className="w-full md:w-1/4 h-screen overflow-y-auto border-r pr-2 print:hidden">
+                <h3 className="font-bold mb-3">Senarai Laporan</h3>
+                {programs.map((p, i) => (
+                    <div key={i} onClick={() => setSelected(p)} className={`p-3 mb-2 rounded cursor-pointer text-sm ${display === p ? 'bg-indigo-100 border-indigo-300 border' : 'bg-gray-50 hover:bg-gray-100'}`}>
+                        <div className="font-bold truncate">{p.namaProgram}</div>
+                        <div className="text-gray-500 text-xs truncate">{p.namaMurid}</div>
+                    </div>
+                ))}
+            </div>
+
+            <div className="w-full md:w-3/4">
+                <div className="flex justify-end mb-4 print:hidden gap-2">
+                     <button onClick={handlePrint} className="bg-gray-800 text-white px-4 py-2 rounded flex items-center gap-2 hover:bg-black transition">
+                        <Printer className="w-4 h-4" /> Cetak / Simpan PDF
+                    </button>
+                </div>
+
+                <div className="bg-white p-8 shadow-lg border border-gray-300 mx-auto print:shadow-none print:border-none print:w-full print:p-0" style={{ maxWidth: '210mm', minHeight: '297mm' }}>
+                    <div className="text-center border-b-2 border-black pb-4 mb-6">
+                        <h1 className="text-2xl font-bold uppercase">Sekolah Kebangsaan Taman Cendana</h1>
+                        <h2 className="text-xl font-semibold">Laporan Aktiviti / Pencapaian Murid</h2>
+                    </div>
+
+                    <table className="w-full mb-6 border-collapse">
+                        <tbody>
+                            <tr className="border-b border-gray-200"><td className="py-2 font-bold w-1/4">Nama Program</td><td className="py-2">: {display.namaProgram}</td></tr>
+                            <tr className="border-b border-gray-200"><td className="py-2 font-bold">Tarikh</td><td className="py-2">: {formatDate(display.tarikh)}</td></tr>
+                            <tr className="border-b border-gray-200"><td className="py-2 font-bold">Tempat/Peringkat</td><td className="py-2">: {display.peringkat}</td></tr>
+                            <tr className="border-b border-gray-200"><td className="py-2 font-bold">Pencapaian</td><td className="py-2">: <span className="font-bold text-black">{display.keputusan}</span></td></tr>
+                            <tr className="border-b border-gray-200"><td className="py-2 font-bold">Nama Murid</td><td className="py-2">: {display.namaMurid}</td></tr>
+                            <tr className="border-b border-gray-200"><td className="py-2 font-bold">Guru Pelapor</td><td className="py-2">: {display.namaGuru}</td></tr>
+                        </tbody>
+                    </table>
+
+                    <div className="mb-6">
+                        <h3 className="font-bold bg-gray-100 p-2 border border-gray-300 mb-2 print:bg-gray-200">Objektif</h3>
+                        <p className="whitespace-pre-line text-sm text-justify px-2">{display.objektif}</p>
+                    </div>
+
+                    <div className="mb-6">
+                        <h3 className="font-bold bg-gray-100 p-2 border border-gray-300 mb-2 print:bg-gray-200">Butiran Aktiviti</h3>
+                        <p className="whitespace-pre-line text-sm text-justify px-2">{display.aktiviti}</p>
+                    </div>
+
+                    <div className="mb-8">
+                        <h3 className="font-bold bg-gray-100 p-2 border border-gray-300 mb-4 print:bg-gray-200">Laporan Bergambar</h3>
+                        <div className="grid grid-cols-2 gap-4">
+                            {display.images && display.images.map((img, idx) => (
+                                <div key={idx} className="aspect-video border border-gray-200 flex items-center justify-center bg-gray-50 overflow-hidden">
+                                    <img src={img} className="w-full h-full object-contain" alt="Bukti" />
+                                </div>
+                            ))}
+                            {(!display.images || display.images.length === 0) && <div className="col-span-2 text-center py-10 text-gray-400 italic">Tiada gambar dilampirkan.</div>}
+                        </div>
+                    </div>
+
+                    {/* Updated Signature Section with GPK Kokurikulum */}
+                    <div className="mt-12 flex flex-row justify-between items-end print:flex-row print:justify-between">
+                        <div className="text-center w-64">
+                            <div className="h-16"></div>
+                            <div className="border-t border-black pt-2 font-bold">{display.namaGuru}</div>
+                            <div className="text-sm">Guru Penasihat / Pelapor</div>
+                            <div className="text-sm">SK Taman Cendana</div>
+                        </div>
+                        <div className="text-center w-64">
+                            <div className="h-16"></div>
+                            <div className="border-t border-black pt-2 font-bold">__________________________</div>
+                            <div className="text-sm">GPK Kokurikulum</div>
+                            <div className="text-sm">SK Taman Cendana</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+const TabRekodKelas = ({ students, programs, positions }) => {
+    const handlePrint = () => window.print();
+
+    // Get unique classes
+    const classes = [...new Set(students.map(s => s.kelas))].sort();
+    const [selectedClass, setSelectedClass] = useState(classes[0] || '');
+
+    // Updated matching logic
+    const matchStudent = (programNameString, studentObj) => {
+        return programNameString === studentObj.nama || 
+               programNameString === `${studentObj.nama} (${studentObj.kelas})`;
+    };
+
+    // Filter students by selected class first
+    const filteredStudents = students.filter(s => s.kelas === selectedClass);
+
+    const combinedData = filteredStudents.map(s => {
+        const sPrograms = programs.filter(p => matchStudent(p.namaMurid, s));
+        const sPositions = positions.filter(p => matchStudent(p.namaMurid, s));
+        return { ...s, sPrograms, sPositions };
+    });
+
+    return (
+        <div>
+             <div className="flex justify-between items-center mb-6 print:hidden">
+                <div className="flex items-center gap-4">
+                    <h2 className="text-2xl font-bold text-gray-800">Cetak Rekod Kelas</h2>
+                    <select 
+                        value={selectedClass} 
+                        onChange={(e) => setSelectedClass(e.target.value)}
+                        className="p-2 border border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                    >
+                        {classes.map((cls, idx) => <option key={idx} value={cls}>{cls}</option>)}
+                    </select>
+                </div>
+                <button onClick={handlePrint} className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded flex items-center gap-2 transition">
+                    <Printer className="w-4 h-4" /> Cetak
+                </button>
+            </div>
+
+            <div className="bg-white p-8 print:p-0 print:w-full w-full mx-auto">
+                <div className="text-center mb-8">
+                     <h1 className="text-xl font-bold uppercase">Rekod Pencapaian Kokurikulum Kelas</h1>
+                     <h2 className="text-lg">Kelas: {selectedClass}</h2>
+                     <h3 className="text-md">SK Taman Cendana</h3>
+                </div>
+
+                <table className="w-full text-sm border-collapse border border-black">
+                    <thead className="bg-gray-100 print:bg-gray-200">
+                        <tr>
+                            <th className="border border-black p-2 w-8">No</th>
+                            <th className="border border-black p-2">Nama Murid</th>
+                            <th className="border border-black p-2">Aktiviti / Program Disertai</th>
+                            <th className="border border-black p-2">Pencapaian Tertinggi</th>
+                            <th className="border border-black p-2">Jawatan</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {combinedData.length > 0 ? combinedData.map((s, i) => (
+                            <tr key={i}>
+                                <td className="border border-black p-2 text-center align-top">{i + 1}</td>
+                                <td className="border border-black p-2 align-top font-medium uppercase">{s.nama}</td>
+                                <td className="border border-black p-2 align-top">
+                                    {s.sPrograms.length > 0 ? (
+                                        <ul className="list-disc pl-4 space-y-1">
+                                            {s.sPrograms.map((p, idx) => <li key={idx}>{p.namaProgram} ({p.tarikh})</li>)}
+                                        </ul>
+                                    ) : "-"}
+                                </td>
+                                <td className="border border-black p-2 align-top text-center">
+                                    {s.sPrograms.length > 0 ? s.sPrograms[0].keputusan : "-"}
+                                </td>
+                                <td className="border border-black p-2 align-top">
+                                    {s.sPositions.length > 0 ? (
+                                        <ul className="list-disc pl-4 space-y-1">
+                                            {s.sPositions.map((pos, idx) => <li key={idx}>{pos.jawatan} ({pos.kategori})</li>)}
+                                        </ul>
+                                    ) : "-"}
+                                </td>
+                            </tr>
+                        )) : (
+                            <tr><td colSpan="5" className="border border-black p-4 text-center italic text-gray-500">Tiada murid dalam kelas ini.</td></tr>
+                        )}
+                    </tbody>
+                </table>
+
+                <div className="mt-16 grid grid-cols-2 gap-20 break-inside-avoid print:break-inside-avoid">
+                    <div className="text-center">
+                        <div className="h-20"></div>
+                        <div className="border-t border-black pt-2 font-bold">Guru Kelas</div>
+                        <div className="text-sm">SK Taman Cendana</div>
+                    </div>
+                    <div className="text-center">
+                        <div className="h-20"></div>
+                        <div className="border-t border-black pt-2 font-bold">GPK Kokurikulum</div>
+                        <div className="text-sm">SK Taman Cendana</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+const StudentDashboard = ({ students, ic, programs, positions }) => {
+    const student = students.find(s => s.ic === ic) || { nama: "Murid Demo", ic: ic, kelas: "Umum" };
+    
+    // Updated matching logic to handle "Name (Class)" format
+    const matchStudent = (programNameString) => {
+        if (!programNameString) return false;
+        return programNameString === student.nama || 
+               programNameString === `${student.nama} (${student.kelas})` || 
+               student.nama === "Murid Demo";
+    };
+
+    const myPrograms = programs.filter(p => matchStudent(p.namaMurid));
+    const myPositions = positions.filter(p => matchStudent(p.namaMurid));
+
+    return (
+        <div className="max-w-4xl mx-auto p-6">
+            <div className="bg-white rounded-xl shadow-lg overflow-hidden mb-6">
+                <div className="bg-indigo-600 p-6 text-white">
+                    <h2 className="text-2xl font-bold">{student.nama}</h2>
+                    <p className="opacity-90">No. KP: {student.ic} • {student.kelas}</p>
+                </div>
+                <div className="p-6 grid grid-cols-2 gap-4 text-center">
+                    <div className="bg-blue-50 p-4 rounded-lg">
+                        <div className="text-3xl font-bold text-blue-600">{myPrograms.length}</div>
+                        <div className="text-xs font-bold text-gray-500 uppercase">Aktiviti Disertai</div>
+                    </div>
+                    <div className="bg-green-50 p-4 rounded-lg">
+                        <div className="text-3xl font-bold text-green-600">{myPositions.length}</div>
+                        <div className="text-xs font-bold text-gray-500 uppercase">Jawatan Dipegang</div>
+                    </div>
+                </div>
+            </div>
+
+            <div className="space-y-6">
+                <div>
+                    <h3 className="font-bold text-lg mb-3 flex items-center gap-2"><Trophy className="w-5 h-5 text-yellow-500" /> Senarai Pencapaian</h3>
+                    {myPrograms.length === 0 ? <p className="text-gray-500 italic">Tiada rekod dijumpai.</p> : (
+                        <div className="space-y-3">
+                            {myPrograms.map((p, i) => (
+                                <div key={i} className="bg-white p-4 rounded-lg shadow-sm border border-gray-100">
+                                    <div className="flex justify-between items-start">
+                                        <div>
+                                            <h4 className="font-bold text-indigo-900">{p.namaProgram}</h4>
+                                            <p className="text-sm text-gray-600">{p.peringkat} • {formatDate(p.tarikh)}</p>
+                                        </div>
+                                        <span className="bg-yellow-100 text-yellow-800 text-xs px-2 py-1 rounded font-bold">{p.keputusan}</span>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+
+                <div>
+                    <h3 className="font-bold text-lg mb-3 flex items-center gap-2"><Shield className="w-5 h-5 text-indigo-500" /> Jawatan Disandang</h3>
+                    {myPositions.length === 0 ? <p className="text-gray-500 italic">Tiada rekod dijumpai.</p> : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            {myPositions.map((p, i) => (
+                                <div key={i} className="bg-white p-4 rounded-lg shadow-sm border border-gray-100 flex items-center gap-3">
+                                    <div className="bg-gray-100 p-2 rounded-full"><Star className="w-5 h-5 text-gray-600" /></div>
+                                    <div>
+                                        <div className="font-bold">{p.jawatan}</div>
+                                        <div className="text-xs text-gray-500">{p.kategori}</div>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+};
+
+const TeacherDashboard = ({ activeTab, setActiveTab, students, teachers, programs, positions, addProgram, addPosition, selectedProgramForOPR, setSelectedProgramForOPR }) => {
+    const tabs = [
+        { id: 'analisis', label: 'Analisis Utama', icon: BarChart2 },
+        { id: 'input-laporan', label: 'Input Laporan', icon: FilePlus },
+        { id: 'input-jawatan', label: 'Input Jawatan', icon: BadgeCheck },
+        { id: 'opr', label: 'Laporan OPR', icon: Printer },
+        { id: 'rekod-kelas', label: 'Cetak Rekod Kelas', icon: Users },
+    ];
+
+    return (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+            <div className="flex flex-wrap gap-2 mb-6 print:hidden overflow-x-auto pb-2 scrollbar-hide">
+                {tabs.map(tab => {
+                    const Icon = tab.icon;
+                    return (
+                        <button 
+                            key={tab.id}
+                            onClick={() => setActiveTab(tab.id)}
+                            className={`flex items-center gap-2 px-5 py-3 rounded-lg font-medium transition whitespace-nowrap ${
+                                activeTab === tab.id 
+                                ? 'bg-indigo-600 text-white shadow-md' 
+                                : 'bg-white text-gray-600 hover:bg-gray-100'
+                            }`}
+                        >
+                            <Icon className="w-5 h-5" />
+                            {tab.label}
+                        </button>
+                    )
+                })}
+            </div>
+
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-200 min-h-[500px] p-6 print:border-none print:shadow-none print:p-0">
+                {activeTab === 'analisis' && <TabAnalisis programs={programs} />}
+                {activeTab === 'input-laporan' && <TabInputLaporan students={students} teachers={teachers} onSubmit={addProgram} />}
+                {activeTab === 'input-jawatan' && <TabInputJawatan students={students} onSubmit={addPosition} />}
+                {activeTab === 'opr' && <TabOPR programs={programs} selectedProgram={selectedProgramForOPR} setSelected={setSelectedProgramForOPR} />}
+                {activeTab === 'rekod-kelas' && <TabRekodKelas students={students} programs={programs} positions={positions} />}
+            </div>
+        </div>
+    );
+};
+
+// 2. Main App Component
+export default function App() {
+    const [userType, setUserType] = useState(null); // 'guru', 'murid', null
+    const [currentUserIC, setCurrentUserIC] = useState('');
+    const [activeTab, setActiveTab] = useState('analisis');
+    
+    // Data States
+    const [students, setStudents] = useState(MOCK_STUDENTS);
+    const [teachers, setTeachers] = useState(MOCK_TEACHERS);
+    const [programs, setPrograms] = useState([]);
+    const [positions, setPositions] = useState([]);
+    const [selectedProgramForOPR, setSelectedProgramForOPR] = useState(null);
+
+    // Initial Fetch (CSV & GAS)
+    useEffect(() => {
+        // 1. Fetch Static CSV Data
+        const fetchCSV = async (url, setter, type) => {
+            try {
+                const response = await fetch(url);
+                const text = await response.text();
+                const data = parseCSV(text);
+                
+                if (data && data.length > 0) {
+                    const validData = data.filter(item => {
+                        const val = Object.values(item)[0];
+                        return val && val.trim() !== "";
+                    }).map(item => {
+                        const keys = Object.keys(item);
+                        return type === 'student' 
+                            ? { nama: item[keys[0]], ic: item[keys[1]] || "No IC", kelas: item[keys[2]] || "Umum" }
+                            : { nama: item[keys[0]] };
+                    });
+                    setter(validData);
+                }
+            } catch (err) {
+                console.log("Using mock data, CSV fetch error:", err);
+            }
+        };
+
+        fetchCSV(CSV_STUDENT_URL, setStudents, 'student');
+        fetchCSV(CSV_TEACHER_URL, setTeachers, 'teacher');
+
+        // 2. Fetch Live Data from GAS if URL provided
+        if (GOOGLE_SCRIPT_URL && GOOGLE_SCRIPT_URL.startsWith("http")) {
+            const fetchData = async (action, setter) => {
+                try {
+                    const response = await fetch(`${GOOGLE_SCRIPT_URL}?action=${action}`);
+                    const data = await response.json();
+                    if(data && Array.isArray(data)) setter(data);
+                } catch(e) {
+                    console.error("GAS Fetch Error:", e);
+                }
+            };
+            fetchData("get_programs", setPrograms);
+            fetchData("get_positions", setPositions);
+        }
+
+    }, []);
+
+    const handleLogin = (type, ic = '') => {
+        setUserType(type);
+        setCurrentUserIC(ic);
+        setActiveTab(type === 'guru' ? 'analisis' : 'murid-view');
+    };
+
+    const handleLogout = () => {
+        setUserType(null);
+        setCurrentUserIC('');
+        setActiveTab('analisis');
+    };
+
+const addProgram = async (newProgram) => {
+    // 1. Update State Local (Supaya nampak laju di skrin)
+    setPrograms([newProgram, ...programs]);
+    setSelectedProgramForOPR(newProgram);
+    setActiveTab('opr');
+
+    // 2. Hantar ke Google Sheet (Background)
+    try {
+        await fetch(GOOGLE_SCRIPT_URL, {
+            method: "POST",
+            mode: "no-cors", // Penting untuk elak error CORS
+            headers: {
+                "Content-Type": "text/plain",
+            },
+            body: JSON.stringify({
+                action: "add_program",
+                ...newProgram // Hantar semua data form
+            })
+        });
+        console.log("Data berjaya dihantar ke Google Sheet");
+    } catch (error) {
+        console.error("Gagal simpan ke database:", error);
+        alert("Amaran: Data disimpan di paparan sahaja, gagal simpan ke server.");
+    }
+};
+
+    const addPosition = async (newPosition) => {
+        // Optimistic UI Update
+        setPositions([newPosition, ...positions]);
+
+        // Send to Server
+        if (GOOGLE_SCRIPT_URL && GOOGLE_SCRIPT_URL.startsWith("http")) {
+            try {
+               await fetch(GOOGLE_SCRIPT_URL, {
+                   method: "POST",
+                   mode: "no-cors",
+                   headers: { "Content-Type": "text/plain" },
+                   body: JSON.stringify({ action: "add_position", ...newPosition })
+               });
+            } catch(e) {
+                console.error("GAS Post Error", e);
+                alert("Data disimpan secara lokal tetapi gagal dihantar ke server.");
+            }
+       }
+    };
+
+    if (!userType) return <Login onLogin={handleLogin} />;
+
+    return (
+        <div className="min-h-screen flex flex-col font-sans bg-gray-50 text-gray-900">
+            {/* Print Styles Injection */}
+            <style>{`
+                @media print {
+                    @page { margin: 15mm; }
+                    body { background: white; }
+                    .print\\:hidden { display: none !important; }
+                    .print\\:block { display: block !important; }
+                    .print\\:w-full { width: 100% !important; }
+                    .print\\:shadow-none { box-shadow: none !important; }
+                    .print\\:border-none { border: none !important; }
+                    .print\\:flex-row { flex-direction: row !important; }
+                    .print\\:justify-between { justify-content: space-between !important; }
+                }
+            `}</style>
+
+            <header className="bg-indigo-900 text-white shadow-lg print:hidden">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+                    <div className="flex items-center gap-2 font-bold text-lg">
+                        <School className="w-6 h-6" /> SK Taman Cendana
+                    </div>
+                    <div className="flex items-center gap-4">
+                        <span className="text-sm bg-indigo-800 px-3 py-1 rounded-full">
+                            {userType === 'guru' ? 'Mod Guru' : 'Mod Murid'}
+                        </span>
+                        <button onClick={handleLogout} className="text-sm hover:text-red-300 flex items-center gap-1 transition-colors">
+                            <LogOut className="w-4 h-4" /> Keluar
+                        </button>
+                    </div>
+                </div>
+            </header>
+
+            <main className="flex-grow">
+                {userType === 'guru' ? (
+                    <TeacherDashboard 
+                        activeTab={activeTab} 
+                        setActiveTab={setActiveTab}
+                        students={students}
+                        teachers={teachers}
+                        programs={programs}
+                        positions={positions}
+                        addProgram={addProgram}
+                        addPosition={addPosition}
+                        selectedProgramForOPR={selectedProgramForOPR}
+                        setSelectedProgramForOPR={setSelectedProgramForOPR}
+                    />
+                ) : (
+                    <StudentDashboard 
+                        students={students}
+                        ic={currentUserIC}
+                        programs={programs}
+                        positions={positions}
+                    />
+                )}
+            </main>
+
+            <footer className="bg-white border-t border-gray-200 py-4 text-center text-gray-500 text-sm print:hidden">
+                &copy; 2026 SK Taman Cendana. Sistem Rekod Pencapaian Murid.
+            </footer>
+        </div>
+    );
+}
